@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  background-remover:
+    build: .
+    ports:
+      - "5000:5000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=5000
+      - DEBUG=false
+      - MODEL_TYPE=rmbg
+      - MODEL_NAME=briaai/RMBG-2.0
+      # 启用离线模式（需要预先下载模型）
+      # - TRANSFORMERS_OFFLINE=1
+    volumes:
+      # 可选：挂载模型缓存目录以避免重复下载
+      - ./models:/home/appuser/.cache/huggingface
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
