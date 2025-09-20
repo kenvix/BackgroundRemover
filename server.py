@@ -1,42 +1,91 @@
 """
-Background Remover HTTP Server
-RESTful API for background removal service
+Background Remover FastAPI Server
+High-performance API for background removal service
 """
 import os
 import io
-import mimetypes
-from flask import Flask, request, jsonify, send_file, render_template
+import asyncio
+from contextlib import asynccontextmanager
+from typing import Optional
+from fastapi import FastAPI, File, UploadFile, HTTPException, status
+from fastapi.responses import StreamingResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 import logging
-from werkzeug.exceptions import BadRequest, InternalServerError
 from model import ModelFactory
 import traceback
+from pydantic import BaseModel
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app = Flask(__name__)
-
 # Configuration
-MAX_CONTENT_LENGTH = 16 * 1024 * 1024  # 16MB max file size
+MAX_UPLOAD_SIZE = 16 * 1024 * 1024  # 16MB max file size
 SUPPORTED_FORMATS = {
-    'image/jpeg': 'JPEG',
-    'image/jpg': 'JPEG', 
-    'image/png': 'PNG',
-    'image/gif': 'GIF',
-    'image/bmp': 'BMP',
-    'image/tiff': 'TIFF',
-    'image/webp': 'WEBP'
+    'image/jpeg', 'image/jpg', 'image/png', 'image/gif', 
+    'image/bmp', 'image/tiff', 'image/webp'
 }
-
-app.config['MAX_CONTENT_LENGTH'] = MAX_CONTENT_LENGTH
 
 # Global model instance
 model = None
 
+# Pydantic models for API responses
+class HealthResponse(BaseModel):
+    status: str
+    message: str
 
-def init_model():
+class InfoResponse(BaseModel):
+    service: str
+    version: str
+    model_type: str
+    model_name: str
+    supported_formats: list
+    max_file_size: str
+    model_ready: bool
+    docs_url: str
+    openapi_url: str
+    
+    class Config:
+        protected_namespaces = ()
+
+class ErrorResponse(BaseModel):
+    error: str
+    message: str
+    detail: Optional[str] = None
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan manager - handles startup and shutdown"""
+    # Startup
+    logger.info("Starting Background Remover FastAPI Server...")
+    await init_model()
+    yield
+    # Shutdown
+    logger.info("Shutting down Background Remover FastAPI Server...")
+
+# Create FastAPI app with lifespan management
+app = FastAPI(
+    title="Background Remover API",
+    description="High-performance API for removing backgrounds from images using AI models",
+    version="2.0.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
+    lifespan=lifespan
+)
+
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # In production, specify your allowed origins
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+async def init_model():
     """Initialize the background remover model"""
     global model
     try:
@@ -45,10 +94,15 @@ def init_model():
         model_name = os.getenv('MODEL_NAME', 'briaai/RMBG-2.0')
         device = os.getenv('DEVICE', None)
         
-        model = ModelFactory.create_model(
-            model_type=model_type,
-            model_name=model_name,
-            device=device
+        # Run model initialization in a thread pool to avoid blocking
+        loop = asyncio.get_event_loop()
+        model = await loop.run_in_executor(
+            None, 
+            lambda: ModelFactory.create_model(
+                model_type=model_type,
+                model_name=model_name,
+                device=device
+            )
         )
         logger.info("Model initialized successfully")
         return True
@@ -57,197 +111,200 @@ def init_model():
         logger.error(traceback.format_exc())
         return False
 
-
-def validate_image(file):
+def validate_image_file(file: UploadFile) -> None:
     """Validate uploaded image file"""
-    if not file:
-        raise BadRequest("No file provided")
-    
-    if file.filename == '':
-        raise BadRequest("No file selected")
+    if not file.filename:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No file selected"
+        )
     
     # Check content type
-    content_type = file.content_type
-    if content_type not in SUPPORTED_FORMATS:
-        raise BadRequest(f"Unsupported image format. Supported formats: {list(SUPPORTED_FORMATS.keys())}")
-    
-    return True
+    if file.content_type not in SUPPORTED_FORMATS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported image format. Supported formats: {list(SUPPORTED_FORMATS)}"
+        )
 
-
-def process_image(image_file):
-    """Process the uploaded image and remove background"""
+async def process_image_async(image_data: bytes) -> Image.Image:
+    """Process the uploaded image and remove background asynchronously"""
     try:
-        # Open image
-        image = Image.open(image_file)
+        # Open image from bytes
+        image = Image.open(io.BytesIO(image_data))
         
-        # Remove background
-        result_image = model.remove_background(image)
+        # Run background removal in a thread pool to avoid blocking
+        loop = asyncio.get_event_loop()
+        result_image = await loop.run_in_executor(
+            None, 
+            model.remove_background, 
+            image
+        )
         
         return result_image
     except Exception as e:
         logger.error(f"Error processing image: {str(e)}")
         logger.error(traceback.format_exc())
-        raise InternalServerError(f"Failed to process image: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to process image: {str(e)}"
+        )
 
+@app.get("/", response_class=HTMLResponse)
+async def root():
+    """Serve the web interface"""
+    try:
+        with open("templates/index.html", "r", encoding="utf-8") as f:
+            return HTMLResponse(f.read())
+    except FileNotFoundError:
+        return HTMLResponse("""
+        <html>
+        <head><title>Background Remover API</title></head>
+        <body>
+            <h1>🎨 Background Remover API</h1>
+            <p>Welcome to the Background Remover API!</p>
+            <ul>
+                <li><a href="/docs">📚 API Documentation (Swagger UI)</a></li>
+                <li><a href="/redoc">📖 API Documentation (ReDoc)</a></li>
+                <li><a href="/health">❤️ Health Check</a></li>
+                <li><a href="/info">📋 Service Information</a></li>
+            </ul>
+        </body>
+        </html>
+        """)
 
-def determine_output_format(input_content_type, accept_header=None):
-    """Determine the output format based on input and accept headers"""
-    # Always return PNG for transparent backgrounds
-    # PNG is the best format for images with transparency
-    return 'PNG', 'image/png'
-
-
-@app.route('/', methods=['GET'])
-def index():
-    """Web界面首页"""
-    return render_template('index.html')
-
-
-@app.route('/health', methods=['GET'])
-def health_check():
+@app.get("/health", response_model=HealthResponse)
+async def health_check():
     """Health check endpoint"""
     if model and model.is_ready():
-        return jsonify({
-            "status": "healthy",
-            "message": "Background remover service is running"
-        }), 200
+        return HealthResponse(
+            status="healthy",
+            message="Background remover service is running"
+        )
     else:
-        return jsonify({
-            "status": "unhealthy", 
-            "message": "Model is not ready"
-        }), 503
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Model is not ready"
+        )
 
+@app.get("/info", response_model=InfoResponse)
+async def get_info():
+    """Get service information"""
+    return InfoResponse(
+        service="Background Remover API",
+        version="2.0.0",
+        model_type=os.getenv('MODEL_TYPE', 'rmbg'),
+        model_name=os.getenv('MODEL_NAME', 'briaai/RMBG-2.0'),
+        supported_formats=list(SUPPORTED_FORMATS),
+        max_file_size=f"{MAX_UPLOAD_SIZE // (1024*1024)}MB",
+        model_ready=model.is_ready() if model else False,
+        docs_url="/docs",
+        openapi_url="/openapi.json"
+    )
 
-@app.route('/remove-background', methods=['POST'])
-def remove_background():
+@app.post("/remove-background")
+async def remove_background(
+    image: UploadFile = File(..., description="Image file to remove background from")
+):
     """
     Remove background from uploaded image
     
-    Request:
-        - Method: POST
-        - Content-Type: multipart/form-data
-        - Field: 'image' (binary image data)
+    - **image**: Image file (JPEG, PNG, GIF, BMP, TIFF, WEBP)
     
-    Response:
-        - Success (200): Image data with transparent background
-        - Error (4xx/5xx): JSON error message
+    Returns the processed image with transparent background as PNG
     """
+    
+    # Check if model is ready
+    if not model or not model.is_ready():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Model is not ready"
+        )
+    
+    # Validate image file
+    validate_image_file(image)
+    
+    # Check file size
+    if image.size and image.size > MAX_UPLOAD_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File size exceeds maximum limit of {MAX_UPLOAD_SIZE // (1024*1024)}MB"
+        )
+    
     try:
-        # Check if model is ready
-        if not model or not model.is_ready():
-            return jsonify({
-                "error": "Model is not ready",
-                "message": "The background remover model is still loading or failed to initialize"
-            }), 503
-        
-        # Check if file is in request
-        if 'image' not in request.files:
-            return jsonify({
-                "error": "No image file provided",
-                "message": "Please upload an image file using the 'image' field"
-            }), 400
-        
-        file = request.files['image']
-        
-        # Validate image
-        validate_image(file)
+        # Read image data
+        image_data = await image.read()
         
         # Process image
-        result_image = process_image(file)
-        
-        # Determine output format
-        output_format, content_type = determine_output_format(
-            file.content_type, 
-            request.headers.get('Accept')
-        )
+        result_image = await process_image_async(image_data)
         
         # Convert result to bytes
         img_io = io.BytesIO()
-        result_image.save(img_io, format=output_format, optimize=True)
+        result_image.save(img_io, format='PNG', optimize=True)
         img_io.seek(0)
         
-        # Return image directly
-        return send_file(
-            img_io,
-            mimetype=content_type,
-            as_attachment=False,
-            download_name=f"background_removed.{output_format.lower()}"
+        # Return image as streaming response
+        return StreamingResponse(
+            io.BytesIO(img_io.read()),
+            media_type="image/png",
+            headers={
+                "Content-Disposition": "inline; filename=background_removed.png"
+            }
         )
         
-    except BadRequest as e:
-        return jsonify({
-            "error": "Bad Request",
-            "message": str(e.description)
-        }), 400
-    
-    except InternalServerError as e:
-        return jsonify({
-            "error": "Internal Server Error", 
-            "message": str(e.description)
-        }), 500
-        
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Unexpected error: {str(e)}")
         logger.error(traceback.format_exc())
-        return jsonify({
-            "error": "Internal Server Error",
-            "message": "An unexpected error occurred"
-        }), 500
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An unexpected error occurred"
+        )
 
-
-@app.route('/info', methods=['GET'])
-def get_info():
-    """Get service information"""
-    return jsonify({
-        "service": "Background Remover API",
-        "version": "1.0.0",
-        "model_type": os.getenv('MODEL_TYPE', 'rmbg'),
-        "model_name": os.getenv('MODEL_NAME', 'briaai/RMBG-2.0'),
-        "supported_formats": list(SUPPORTED_FORMATS.keys()),
-        "max_file_size": f"{MAX_CONTENT_LENGTH // (1024*1024)}MB",
-        "model_ready": model.is_ready() if model else False
-    })
-
-
-@app.errorhandler(413)
-def too_large(e):
+# Error handlers
+@app.exception_handler(413)
+async def request_entity_too_large_handler(request, exc):
     """Handle file too large error"""
-    return jsonify({
-        "error": "File Too Large",
-        "message": f"File size exceeds maximum limit of {MAX_CONTENT_LENGTH // (1024*1024)}MB"
-    }), 413
+    return ErrorResponse(
+        error="File Too Large",
+        message=f"File size exceeds maximum limit of {MAX_UPLOAD_SIZE // (1024*1024)}MB"
+    )
 
-
-@app.errorhandler(404)
-def not_found(e):
+@app.exception_handler(404)
+async def not_found_handler(request, exc):
     """Handle not found error"""
-    return jsonify({
-        "error": "Not Found",
-        "message": "The requested endpoint was not found"
-    }), 404
+    return ErrorResponse(
+        error="Not Found",
+        message="The requested endpoint was not found"
+    )
 
-
-@app.errorhandler(405)
-def method_not_allowed(e):
+@app.exception_handler(405)
+async def method_not_allowed_handler(request, exc):
     """Handle method not allowed error"""
-    return jsonify({
-        "error": "Method Not Allowed", 
-        "message": "The requested method is not allowed for this endpoint"
-    }), 405
+    return ErrorResponse(
+        error="Method Not Allowed",
+        message="The requested method is not allowed for this endpoint"
+    )
 
-
-if __name__ == '__main__':
-    # Initialize model before starting server
-    if not init_model():
-        logger.error("Failed to initialize model. Exiting.")
-        exit(1)
+if __name__ == "__main__":
+    import uvicorn
     
     # Get configuration from environment
     host = os.getenv('HOST', '0.0.0.0')
-    port = int(os.getenv('PORT', 5000))
-    debug = os.getenv('DEBUG', 'False').lower() == 'true'
+    port = int(os.getenv('PORT', 30006))
+    workers = int(os.getenv('WORKERS', 1))
+    log_level = os.getenv('LOG_LEVEL', 'info')
     
-    logger.info(f"Starting Background Remover API server on {host}:{port}")
-    logger.info(f"Debug mode: {debug}")
+    logger.info(f"Starting Background Remover FastAPI server on {host}:{port}")
+    logger.info(f"Workers: {workers}")
+    logger.info(f"Log level: {log_level}")
     
-    app.run(host=host, port=port, debug=debug)
+    uvicorn.run(
+        "server:app",
+        host=host,
+        port=port,
+        workers=workers,
+        log_level=log_level,
+        reload=False,
+        access_log=True
+    )

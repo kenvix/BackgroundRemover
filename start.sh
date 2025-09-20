@@ -13,7 +13,7 @@ fi
 
 # 检查依赖
 echo "📦 检查依赖..."
-if ! python3 -c "import flask, torch, transformers, PIL" 2>/dev/null; then
+if ! python3 -c "import fastapi, uvicorn, torch, transformers, PIL" 2>/dev/null; then
     echo "⚠️ 缺少依赖，正在安装..."
     pip3 install -r requirements.txt
 fi
@@ -21,13 +21,15 @@ fi
 # 设置默认环境变量
 export HOST=${HOST:-"0.0.0.0"}
 export PORT=${PORT:-30006}
-export DEBUG=${DEBUG:-"False"}
+export WORKERS=${WORKERS:-1}
+export LOG_LEVEL=${LOG_LEVEL:-"info"}
 export MODEL_TYPE=${MODEL_TYPE:-"rmbg"}
 export MODEL_NAME=${MODEL_NAME:-"briaai/RMBG-2.0"}
 
 echo "🔧 配置信息:"
 echo "  服务地址: $HOST:$PORT"
-echo "  调试模式: $DEBUG"
+echo "  工作进程: $WORKERS"
+echo "  日志级别: $LOG_LEVEL"
 echo "  模型类型: $MODEL_TYPE"
 echo "  模型名称: $MODEL_NAME"
 echo "  离线模式: ${TRANSFORMERS_OFFLINE:-0}"
@@ -41,8 +43,11 @@ fi
 
 echo "================================"
 echo "🌐 Web 界面: http://$HOST:$PORT"
-echo "📚 API 文档: http://$HOST:$PORT/info"
+echo "📚 API 文档: http://$HOST:$PORT/docs"
+echo "📖 ReDoc 文档: http://$HOST:$PORT/redoc"
 echo "❤️ 健康检查: http://$HOST:$PORT/health"
+echo "📋 服务信息: http://$HOST:$PORT/info"
+echo "🔧 OpenAPI: http://$HOST:$PORT/openapi.json"
 echo "================================"
 
 # 启动服务器

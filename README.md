@@ -1,9 +1,13 @@
 # Background Remover HTTP API Server
 
-这是一个基于RMBG-2.0模型的背景移除HTTP服务器，提供RESTful API接口。
+这是一个基于RMBG-2.0模型的背景移除HTTP服务器，提供高性能的RESTful API接口。
 
 ## 功能特性
 
+- ✅ **FastAPI框架** - 现代、高性能的Python Web框架
+- ✅ **自动API文档** - 内置Swagger UI和ReDoc文档
+- ✅ **异步处理** - 原生支持异步操作，更高的并发性能
+- ✅ **类型安全** - 完整的类型提示和自动验证
 - ✅ RESTful API设计，符合HTTP标准
 - ✅ 支持多种图片格式（JPEG, PNG, GIF, BMP, TIFF, WEBP）
 - ✅ 通过HTTP form直接接受二进制图片数据

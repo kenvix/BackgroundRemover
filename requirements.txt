@@ -3,5 +3,7 @@ torchvision
 pillow
 kornia
 transformers
-flask
-werkzeug
+fastapi
+uvicorn
+python-multipart
+python-jose[cryptography]

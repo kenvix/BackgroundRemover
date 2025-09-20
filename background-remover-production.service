@@ -1,0 +1,40 @@
+[Unit]
+Description=Background Remover FastAPI Server (Production)
+Documentation=https://github.com/your-repo/BackgroundRemover
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=/home/kenvix/Work-Station/BackgroundRemover
+ExecStart=/home/kenvix/Work-Station/BackgroundRemover/start-production.sh
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# 环境变量配置
+Environment=HOST=0.0.0.0
+Environment=PORT=30006
+Environment=LOG_LEVEL=info
+Environment=MODEL_TYPE=rmbg
+Environment=MODEL_NAME=briaai/RMBG-2.0
+Environment=PYTHONUNBUFFERED=1
+Environment=WORKERS=4
+
+# 资源限制
+LimitNOFILE=65536
+MemoryMax=8G
+
+# 安全设置
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/kenvix/Work-Station/BackgroundRemover
+ReadWritePaths=/home/kenvix/.cache
+ReadWritePaths=/tmp
+
+[Install]
+WantedBy=default.target
